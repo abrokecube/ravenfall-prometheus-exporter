@@ -3,14 +3,13 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from collections.abc import ItemsView, Mapping
 from enum import Enum
-from typing import NamedTuple, TypedDict, Any, cast, TypeGuard
+from typing import NamedTuple, TypedDict, Any, cast, TypeGuard, Literal
 import asyncio
 import aiohttp
 import json
 from datetime import datetime, timezone
 import logging
 from pydantic import TypeAdapter, ValidationError
-from enum import StrEnum
 
 mainlogger = logging.getLogger("main")
 logger = logging.getLogger("validation")
@@ -156,15 +155,19 @@ class IslandLevels(TypedDict):
     skill: int
     combat: int
 
-class IslandName(StrEnum):
-    HOME = "Home"
-    AWAY = "Away"
-    IRONHILL = "Ironhill"
-    KYO = "Kyo"
-    HEIM = "Heim"
-    ATRIA = "Atria"
-    ELDARA = "Eldara"
-    WAR = "War"
+IslandName = Literal[
+    "Home",
+    "Away",
+    "Ironhill",
+    "Kyo",
+    "Heim",
+    "Atria",
+    "Eldara",
+    "Mangrove",
+    "Ravebridge",
+    "Sea",
+    "War",
+]
 
 # select * from islands
 class Island(TypedDict):
@@ -254,6 +257,7 @@ multiplier_adapter = TypeAdapter(GameMultiplier)
 raid_adapter = TypeAdapter(Raid)
 ferry_adapter = TypeAdapter(Ferry)
 player_list_adapter = TypeAdapter(list[Player])
+island_list_adapter = TypeAdapter(list[Island])
 
 
 MAX_LEVEL = 999
@@ -384,7 +388,7 @@ async def metrics():
     # yappi.start()
 
     urls: list[str] = []
-    requests_per_server = 7
+    requests_per_server = 8
     for thing in SERVERS:
         thing: str
         thing = thing.rstrip("/")
@@ -396,6 +400,7 @@ async def metrics():
             f"{thing}/select * from raid",
             f"{thing}/select * from ferry",
             f"{thing}/select * from players",
+            f"{thing}/select * from islands",
         ])
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
@@ -416,13 +421,13 @@ async def metrics():
         return False
 
     for data in instance_data:
-        data_f: list[dict[str, Any] | list[Player] | None] = []
+        data_f: list[dict[str, Any] | list[Player] | list[Island] | None] = []
         for d in data:
             if isinstance(d, BaseException):
                 data_f.append(None)
             else:
                 data_f.append(d)
-        session_, village, dungeon, multiplier, raid, ferry, players = data_f  # pyright: ignore[reportAssignmentType]
+        session_, village, dungeon, multiplier, raid, ferry, players, islands = data_f  # pyright: ignore[reportAssignmentType]
         session_: GameSession | None
         village: Village | None
         dungeon: Dungeon | None
@@ -430,6 +435,7 @@ async def metrics():
         raid: Raid | None
         ferry: Ferry | None
         players: Player | list[Player] | None
+        islands: Island | list[Island] | None
 
         
         if not validate_data(session_, game_session_adapter, "GameSession"):
@@ -504,6 +510,20 @@ async def metrics():
             m.add_def("rf_ferry_captain_sailing_skill_level", "Sailing level of the captain", value=ferry.get('captain', {}).get('sailinglevel'), label_dict=labels)
             m.add_def("rf_ferry_boost_remaining_time_seconds", "Remaining time of the ferry boost", value=ferry['boost']['remainingtime'], label_dict=labels)
             m.add_def("rf_ferry_boost_active", "Ferry boost is active", value=ferry['boost']['isactive'], label_dict=labels)
+
+        if isinstance(islands, dict):
+            islands = [islands]
+        if validate_data(islands, island_list_adapter, "Islands"):
+            m.add_def("rf_session_islands_total", "Number of islands in the session", value=len(islands), label_dict=labels)
+            m.add_def("rf_island_players_total", "Number of players on an island")
+            m.add_def("rf_island_skill_level_requirement", "Skill level required to train on an island")
+            m.add_def("rf_island_combat_level_requirement", "Combat level required to train on an island")
+            for island in islands:
+                island_name = island.get('name')
+                island_level = island.get('level', {})
+                m.add_value("rf_island_players_total", island.get('players'), label_dict=labels, island=island_name)
+                m.add_value("rf_island_skill_level_requirement", island_level.get('skill'), label_dict=labels, island=island_name)
+                m.add_value("rf_island_combat_level_requirement", island_level.get('combat'), label_dict=labels, island=island_name)
         
         m.add_def("rf_player_info", "Info about players in the session")
         m.add_def("rf_player_stat_base_level", "Current base level of stat", MetricType.COUNTER)
