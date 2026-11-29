@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from collections.abc import ItemsView, Mapping
 from enum import Enum
-from typing import NamedTuple, TypedDict, Any, cast, TypeGuard, Literal
+from typing import NamedTuple, NotRequired, TypedDict, Any, cast, TypeGuard, Literal
 import asyncio
 import aiohttp
 import json
@@ -106,6 +106,8 @@ class PlayerStats(TypedDict):
     healing: PlayerStat
     gathering: PlayerStat
     alchemy: PlayerStat
+    # Since 0.9.7.
+    taming: NotRequired[PlayerStat]
 
 # select * from players
 # select * from observed
@@ -167,6 +169,8 @@ IslandName = Literal[
     "Ravebridge",
     "Sea",
     "War",
+    # The world tower's islet, since 0.9.7.
+    "Tower",
 ]
 
 # select * from islands
