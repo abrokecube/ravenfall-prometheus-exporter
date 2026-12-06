@@ -518,11 +518,15 @@ async def fetch(session: aiohttp.ClientSession, url: str) -> Any | None:
 with open("./servers.json", "r") as f:
     SERVERS = cast(list[str], json.load(f))
 
-# The tables fetched from each server, in the order the results are unpacked. tower, weather, ravebridge and
-# meters are new in 0.9.8.3a; older games answer them with an error, which is skipped.
+# The tables fetched from each server, in the order the results are unpacked. tower, weather and ravebridge are
+# new in 0.9.8.3a; older games answer them with an error, which is skipped.
+#
+# Not meters: in 0.9.8.3a that table has no primary key, so the game's row cache keeps every query's rows and
+# adds a full set again for each row it reads. A few scrapes into a fight it holds hundreds of thousands of rows
+# and the game's main thread freezes. Add it back once the game gives the table a key.
 QUERY_TABLES = (
     "session", "village", "dungeon", "multiplier", "raid", "ferry", "players", "islands",
-    "tower", "weather", "ravebridge", "meters",
+    "tower", "weather", "ravebridge",
 )
 
 # players.combat.* (since 0.9.8.3a) and the metric each goes to.
@@ -576,7 +580,8 @@ async def metrics():
                 data_f.append(None)
             else:
                 data_f.append(d)
-        session_, village, dungeon, multiplier, raid, ferry, players, islands, tower, weather, ravebridge, meters = data_f  # pyright: ignore[reportAssignmentType]
+        session_, village, dungeon, multiplier, raid, ferry, players, islands, tower, weather, ravebridge = data_f  # pyright: ignore[reportAssignmentType]
+        meters = None  # not queried, see QUERY_TABLES
         session_: GameSession | None
         village: Village | None
         dungeon: Dungeon | None
