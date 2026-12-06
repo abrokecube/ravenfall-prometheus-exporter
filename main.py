@@ -57,6 +57,34 @@ class Boss(TypedDict):
     maxhealth: int
     healthpercent: float
     combatlevel: int
+    # Since 0.9.8.3a: the gate's or break's guardian, or the classic boss.
+    name: NotRequired[str]
+
+class RaidBoss(Boss):
+    # Since 0.9.8.3a.
+    island: NotRequired[str]
+
+# Since 0.9.8.3a.
+class Gate(TypedDict):
+    rank: str
+    goal: str
+    red: bool
+    level: int
+    phase: str
+    wave: int
+    waves: int
+    chestsopened: int
+    chests: int
+    racesecondsleft: float
+    redsecondsleft: float
+
+# Since 0.9.8.3a.
+class Break(TypedDict):
+    rank: str
+    stage: int
+    calm: bool
+    spreadisland: str
+    elapsed: float
 
 # select * from dungeon
 class Dungeon(TypedDict):
@@ -71,6 +99,11 @@ class Dungeon(TypedDict):
     elapsed: float
     count: int
     boss: Boss
+    # Since 0.9.8.3a.
+    inbossfight: NotRequired[bool]
+    isgate: NotRequired[bool]
+    gate: NotRequired[Gate]
+    progress: NotRequired[str]
 
 # select * from raid
 class Raid(TypedDict):
@@ -78,7 +111,70 @@ class Raid(TypedDict):
     players: int
     timeleft: float
     count: int
+    boss: RaidBoss
+    # Since 0.9.8.3a.
+    name: NotRequired[str]
+    isbreak: NotRequired[bool]
+    # "break" is a keyword, so the key is read with .get("break").
+
+
+class TowerSigils(TypedDict):
+    have: int
+    need: int
+
+# select * from tower, since 0.9.8.3a (no row when the tower isn't loaded)
+class Tower(TypedDict):
+    phase: str
+    floor: int
+    part: int
+    step: int
+    steps: int
+    label: str
+    name: str
+    level: int
+    isfloorboss: bool
+    allcleared: bool
+    secondsleft: float
+    playersonfloors: int
+    playersintown: int
+    town: str
+    sigils: TowerSigils
     boss: Boss
+
+# select * from weather, since 0.9.8.3a
+class Weather(TypedDict):
+    current: str
+    coming: str
+    enabled: bool
+    rain: float
+    storm: float
+    wetness: float
+    snowfall: float
+    snowcover: float
+
+# select * from ravebridge, since 0.9.8.3a (no row when Ravebridge isn't loaded)
+class Ravebridge(TypedDict):
+    active: bool
+    unlocked: bool
+    players: int
+    hero: str
+    secondsleft: float
+
+# select * from meters, since 0.9.8.3a: one row per player per fight
+class Meter(TypedDict):
+    fight: str
+    title: str
+    running: bool
+    seconds: float
+    playerid: str
+    player: str
+    style: str
+    damage: int
+    healing: int
+    taken: int
+    dps: float
+    hps: float
+    damageshare: float
 
 
 class PlayerStat(TypedDict):
@@ -109,6 +205,22 @@ class PlayerStats(TypedDict):
     # Since 0.9.7.
     taming: NotRequired[PlayerStat]
 
+# Since 0.9.8.3a.
+class PlayerCombat(TypedDict):
+    dps: float
+    hps: float
+    totaldamage: int
+    totalhealing: int
+    biggesthit: int
+    biggestheal: int
+    kills: int
+
+# Since 0.9.8.3a.
+class PlayerPet(TypedDict):
+    name: str
+    species: str
+    level: int
+
 # select * from players
 # select * from observed
 class Player(TypedDict):
@@ -127,6 +239,17 @@ class Player(TypedDict):
     coins: int
     commandidletime: float
     stats: PlayerStats
+    # Since 0.9.8.3a.
+    away: NotRequired[str]
+    intower: NotRequired[bool]
+    intowertown: NotRequired[bool]
+    towerfloor: NotRequired[int]
+    inravebridge: NotRequired[bool]
+    title: NotRequired[str]
+    clan: NotRequired[str]
+    pet: NotRequired[PlayerPet]
+    pets: NotRequired[int]
+    combat: NotRequired[PlayerCombat]
 
 
 # select * from village
@@ -262,6 +385,11 @@ raid_adapter = TypeAdapter(Raid)
 ferry_adapter = TypeAdapter(Ferry)
 player_list_adapter = TypeAdapter(list[Player])
 island_list_adapter = TypeAdapter(list[Island])
+break_adapter = TypeAdapter(Break)
+tower_adapter = TypeAdapter(Tower)
+weather_adapter = TypeAdapter(Weather)
+ravebridge_adapter = TypeAdapter(Ravebridge)
+meter_list_adapter = TypeAdapter(list[Meter])
 
 
 MAX_LEVEL = 999
@@ -375,6 +503,12 @@ async def fetch(session: aiohttp.ClientSession, url: str) -> Any | None:
                         return None
                     if "error" in response:
                         raise QueryException(response['error'])
+                if isinstance(response, str):
+                    # The game answers a failed query with a 200 and a JSON string, the error: an unknown table
+                    # (tower, weather, ravebridge and meters before 0.9.8.3a), or since 0.9.8.3a a query its main
+                    # thread didn't get to within 5 s.
+                    mainlogger.debug("Query failed: %s: %s", url, response.splitlines()[0][:300] if response else "")
+                    return None
                 return response
             except aiohttp.ContentTypeError:
                 return None
@@ -384,6 +518,24 @@ async def fetch(session: aiohttp.ClientSession, url: str) -> Any | None:
 with open("./servers.json", "r") as f:
     SERVERS = cast(list[str], json.load(f))
 
+# The tables fetched from each server, in the order the results are unpacked. tower, weather, ravebridge and
+# meters are new in 0.9.8.3a; older games answer them with an error, which is skipped.
+QUERY_TABLES = (
+    "session", "village", "dungeon", "multiplier", "raid", "ferry", "players", "islands",
+    "tower", "weather", "ravebridge", "meters",
+)
+
+# players.combat.* (since 0.9.8.3a) and the metric each goes to.
+PLAYER_COMBAT_METRICS = (
+    ("rf_player_damage_per_second", "dps"),
+    ("rf_player_healing_per_second", "hps"),
+    ("rf_player_damage_total", "totaldamage"),
+    ("rf_player_healing_total", "totalhealing"),
+    ("rf_player_biggest_hit", "biggesthit"),
+    ("rf_player_biggest_heal", "biggestheal"),
+    ("rf_player_kills_total", "kills"),
+)
+
 dungeon_healths: dict[str, int] = {}
 raid_durations: dict[str, float] = {}
 @app.get("/metrics", response_class=PlainTextResponse)
@@ -392,22 +544,15 @@ async def metrics():
     # yappi.start()
 
     urls: list[str] = []
-    requests_per_server = 8
+    requests_per_server = len(QUERY_TABLES)
     for thing in SERVERS:
         thing: str
         thing = thing.rstrip("/")
-        urls.extend([
-            f"{thing}/select * from session",
-            f"{thing}/select * from village",
-            f"{thing}/select * from dungeon",
-            f"{thing}/select * from multiplier", 
-            f"{thing}/select * from raid",
-            f"{thing}/select * from ferry",
-            f"{thing}/select * from players",
-            f"{thing}/select * from islands",
-        ])
+        urls.extend(f"{thing}/select * from {table}" for table in QUERY_TABLES)
 
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
+    # Since 0.9.8.3a the game runs each query on its main thread and gives up after 5 s, so a hitch can hold a
+    # reply for a few seconds; keep under Prometheus' default 10 s scrape timeout.
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session:
         tasks = [fetch(session, url) for url in urls]
         results = await asyncio.gather(*tasks, return_exceptions=True)
     instance_data = [results[i:i + requests_per_server] for i in range(0, len(results), requests_per_server)]
@@ -431,7 +576,7 @@ async def metrics():
                 data_f.append(None)
             else:
                 data_f.append(d)
-        session_, village, dungeon, multiplier, raid, ferry, players, islands = data_f  # pyright: ignore[reportAssignmentType]
+        session_, village, dungeon, multiplier, raid, ferry, players, islands, tower, weather, ravebridge, meters = data_f  # pyright: ignore[reportAssignmentType]
         session_: GameSession | None
         village: Village | None
         dungeon: Dungeon | None
@@ -440,6 +585,10 @@ async def metrics():
         ferry: Ferry | None
         players: Player | list[Player] | None
         islands: Island | list[Island] | None
+        tower: Tower | None
+        weather: Weather | None
+        ravebridge: Ravebridge | None
+        meters: Meter | list[Meter] | None
 
         
         if not validate_data(session_, game_session_adapter, "GameSession"):
@@ -459,8 +608,14 @@ async def metrics():
         m.add_def("rf_players_in_session", "Number of players in the session", value=session_.get('players'), label_dict=labels)
         
         if validate_data(dungeon, dungeon_adapter, "Dungeon"):
+            dungeon_boss = dungeon.get('boss', {})
+            gate = dungeon.get('gate') or {}
             m.add_def("rf_dungeon_info", "Textual info about the dungeon")
-            m.add_value("rf_dungeon_info", 1, name=dungeon.get('name', ''), label_dict=labels)
+            m.add_value(
+                "rf_dungeon_info", 1, name=dungeon.get('name', ''), boss=dungeon_boss.get('name', ''),
+                gate_rank=gate.get('rank', ''), gate_goal=gate.get('goal', ''), gate_phase=gate.get('phase', ''),
+                progress=dungeon.get('progress', ''), label_dict=labels,
+            )
             m.add_def("rf_dungeon_started", "Dungeon has started")
             m.add_value("rf_dungeon_started", dungeon.get('started'), label_dict=labels)
             m.add_def("rf_dungeon_time_until_start_seconds", "Seconds remaining until dungeon starts", value=dungeon.get('secondsuntilstart'), label_dict=labels)
@@ -469,17 +624,33 @@ async def metrics():
             m.add_def("rf_dungeon_players_alive_total", "Number of players fighting in the dungeon", value=dungeon.get('playersalive'), label_dict=labels)
             m.add_def("rf_dungeon_enemies_total", "Total number of enemies in the dungeon", value=dungeon.get('enemies'), label_dict=labels)
             m.add_def("rf_dungeon_enemies_alive_total", "Number of alive enemies", value=dungeon.get('enemiesalive'), label_dict=labels)
-            m.add_def("rf_dungeon_duration_seconds", "Seconds since dungeon start", value=dungeon.get('secondsuntilstart'), label_dict=labels)
+            m.add_def("rf_dungeon_duration_seconds", "Seconds since dungeon start", value=dungeon.get('elapsed'), label_dict=labels)
             m.add_def("rf_dungeons_total", "Number of dungeons since game start", MetricType.COUNTER, value=dungeon.get('count'), label_dict=labels)
-            m.add_def("rf_dungeon_boss_health", "Current HP value of the dungeon boss", value=dungeon.get('boss', {}).get('health'), label_dict=labels)
-            m.add_def("rf_dungeon_boss_combat_level", "Combat level of the dungeon boss", value=dungeon.get('boss', {}).get('combatlevel'), label_dict=labels)
-            if dungeon and 'enemies' in dungeon:
+            m.add_def("rf_dungeon_boss_health", "Current HP value of the dungeon boss (a gate's guardian since 0.9.8.3a)", value=dungeon_boss.get('health'), label_dict=labels)
+            m.add_def("rf_dungeon_boss_combat_level", "Combat level of the dungeon boss", value=dungeon_boss.get('combatlevel'), label_dict=labels)
+            if dungeon_boss.get('maxhealth', 0) > 0:
+                # The game's own maximum (it reads 0 until the boss is spawned).
+                dungeon_healths[session_.get("twitchusername")] = dungeon_boss['maxhealth']
+            elif dungeon and 'enemies' in dungeon:
+                # Older games: the boss's health before anyone hits it.
                 if not dungeon.get('started'):
-                    dungeon_healths[session_.get("twitchusername")] = dungeon.get('boss', {}).get('health')
+                    dungeon_healths[session_.get("twitchusername")] = dungeon_boss.get('health')
                 else:
                     if dungeon.get('enemiesalive') > 0 or not session_.get("twitchusername") in dungeon_healths:
-                        dungeon_healths[session_.get("twitchusername")] = dungeon.get('boss', {}).get('health')
+                        dungeon_healths[session_.get("twitchusername")] = dungeon_boss.get('health')
             m.add_def("rf_dungeon_boss_max_health", "Maximum health of the dungeon boss", value=dungeon_healths.get(session_.get("twitchusername")), label_dict=labels)
+            if 'isgate' in dungeon:
+                m.add_def("rf_dungeon_is_gate", "The dungeon is a 0.9.8 gate", value=dungeon['isgate'], label_dict=labels)
+                m.add_def("rf_dungeon_in_boss_fight", "The dungeon's boss or gate guardian fight is on", value=dungeon.get('inbossfight', False), label_dict=labels)
+            if gate:
+                m.add_def("rf_gate_level", "Level of the gate", value=gate.get('level'), label_dict=labels)
+                m.add_def("rf_gate_red", "The gate is red (nobody leaves until its guardian falls)", value=gate.get('red'), label_dict=labels)
+                m.add_def("rf_gate_wave", "Current wave of a waves gate", value=gate.get('wave'), label_dict=labels)
+                m.add_def("rf_gate_waves", "Number of waves of a waves gate", value=gate.get('waves'), label_dict=labels)
+                m.add_def("rf_gate_chests_opened", "Chests opened in a vault gate", value=gate.get('chestsopened'), label_dict=labels)
+                m.add_def("rf_gate_chests", "Chests in a vault gate", value=gate.get('chests'), label_dict=labels)
+                m.add_def("rf_gate_race_seconds_left", "Seconds left on a race gate's clock", value=gate.get('racesecondsleft'), label_dict=labels)
+                m.add_def("rf_gate_red_seconds_left", "Seconds left before a red gate is lost", value=gate.get('redsecondsleft'), label_dict=labels)
         
         if validate_data(multiplier, multiplier_adapter, "GameMultiplier"):
             m.add_def("rf_multiplier_info", "Textual info about the multiplier", value=1, event_name=multiplier.get('eventname'), label_dict=labels)
@@ -504,6 +675,22 @@ async def metrics():
             m.add_def("rf_raid_boss_health", "Current health of the raid boss", value=raid.get('boss', {}).get('health'), label_dict=labels)
             m.add_def("rf_raid_boss_max_health", "Maximum health of the raid boss", value=raid.get('boss', {}).get('maxhealth'), label_dict=labels)
             m.add_def("rf_raid_boss_combat_level", "Combat level of the raid boss", value=raid.get('boss', {}).get('combatlevel'), label_dict=labels)
+            if 'isbreak' in raid:
+                m.add_def(
+                    "rf_raid_info", "Textual info about the raid (since 0.9.8.3a)", value=1,
+                    name=raid.get('name', ''), boss=raid.get('boss', {}).get('name', ''),
+                    island=raid.get('boss', {}).get('island', ''), label_dict=labels,
+                )
+                m.add_def("rf_raid_is_break", "The raid is a 0.9.8 break", value=raid['isbreak'], label_dict=labels)
+            brk = raid.get('break')
+            if raid.get('isbreak') and validate_data(brk, break_adapter, "Break"):
+                m.add_def(
+                    "rf_break_info", "Textual info about the break", value=1,
+                    rank=brk.get('rank', ''), spread_island=brk.get('spreadisland', ''), label_dict=labels,
+                )
+                m.add_def("rf_break_stage", "Stage of the break, counted from 1 as the game's messages do", value=brk.get('stage', 0) + 1, label_dict=labels)
+                m.add_def("rf_break_calm", "The break is calm", value=brk.get('calm'), label_dict=labels)
+                m.add_def("rf_break_duration_seconds", "Seconds since the break started", value=brk.get('elapsed'), label_dict=labels)
         
         if validate_data(ferry, ferry_adapter, "Ferry"):
             m.add_def(
@@ -528,7 +715,73 @@ async def metrics():
                 m.add_value("rf_island_players_total", island.get('players'), label_dict=labels, island=island_name)
                 m.add_value("rf_island_skill_level_requirement", island_level.get('skill'), label_dict=labels, island=island_name)
                 m.add_value("rf_island_combat_level_requirement", island_level.get('combat'), label_dict=labels, island=island_name)
-        
+
+        if validate_data(tower, tower_adapter, "Tower"):
+            m.add_def(
+                "rf_tower_info", "Textual info about the tower climb", value=1,
+                phase=tower.get('phase', ''), label=tower.get('label', ''), name=tower.get('name', ''),
+                town=tower.get('town', ''), boss=tower.get('boss', {}).get('name', ''), label_dict=labels,
+            )
+            m.add_def("rf_tower_floor", "Floor the stream's climb is on", value=tower.get('floor'), label_dict=labels)
+            m.add_def("rf_tower_part", "Part of the floor the stream's climb is on", value=tower.get('part'), label_dict=labels)
+            m.add_def("rf_tower_step", "The stream's place in the climb, counting every part", value=tower.get('step'), label_dict=labels)
+            m.add_def("rf_tower_steps", "Number of parts in the whole tower", value=tower.get('steps'), label_dict=labels)
+            m.add_def("rf_tower_level", "Combat level the current part is made for", value=tower.get('level'), label_dict=labels)
+            m.add_def("rf_tower_is_floor_boss", "The current part is a floor boss", value=tower.get('isfloorboss'), label_dict=labels)
+            m.add_def("rf_tower_all_cleared", "Every floor is cleared", value=tower.get('allcleared'), label_dict=labels)
+            m.add_def("rf_tower_phase_seconds_left", "Seconds left in the countdown or boss fight", value=tower.get('secondsleft'), label_dict=labels)
+            m.add_def("rf_tower_players_on_floors_total", "Players fighting on the tower's floors", value=tower.get('playersonfloors'), label_dict=labels)
+            m.add_def("rf_tower_players_in_town_total", "Players in the tower town", value=tower.get('playersintown'), label_dict=labels)
+            m.add_def("rf_tower_sigils", "Sigils the stream has for the next part", value=tower.get('sigils', {}).get('have'), label_dict=labels)
+            m.add_def("rf_tower_sigils_needed", "Sigils the next part needs", value=tower.get('sigils', {}).get('need'), label_dict=labels)
+            m.add_def("rf_tower_boss_health", "Current health of the tower boss in a fight", value=tower.get('boss', {}).get('health'), label_dict=labels)
+            m.add_def("rf_tower_boss_max_health", "Maximum health of the tower boss in a fight", value=tower.get('boss', {}).get('maxhealth'), label_dict=labels)
+            m.add_def("rf_tower_boss_combat_level", "Combat level of the tower boss in a fight", value=tower.get('boss', {}).get('combatlevel'), label_dict=labels)
+
+        if validate_data(weather, weather_adapter, "Weather"):
+            m.add_def(
+                "rf_weather_info", "Textual info about the weather", value=1,
+                current=weather.get('current', ''), coming=weather.get('coming', ''), label_dict=labels,
+            )
+            m.add_def("rf_weather_enabled", "Changing weather is on", value=weather.get('enabled'), label_dict=labels)
+            m.add_def("rf_weather_rain", "How hard it rains (0 to 1)", value=weather.get('rain'), label_dict=labels)
+            m.add_def("rf_weather_storm", "How stormy it is (0 to 1)", value=weather.get('storm'), label_dict=labels)
+            m.add_def("rf_weather_wetness", "How wet the ground is (0 to 1)", value=weather.get('wetness'), label_dict=labels)
+            m.add_def("rf_weather_snowfall", "How hard it snows (0 to 1)", value=weather.get('snowfall'), label_dict=labels)
+            m.add_def("rf_weather_snow_cover", "How much snow lies on the islands (0 to 1)", value=weather.get('snowcover'), label_dict=labels)
+
+        if validate_data(ravebridge, ravebridge_adapter, "Ravebridge"):
+            m.add_def("rf_ravebridge_info", "Textual info about Ravebridge", value=1, hero=ravebridge.get('hero', ''), label_dict=labels)
+            m.add_def("rf_ravebridge_active", "The Ravebridge event is on", value=ravebridge.get('active'), label_dict=labels)
+            m.add_def("rf_ravebridge_unlocked", "Ravebridge is unlocked", value=ravebridge.get('unlocked'), label_dict=labels)
+            m.add_def("rf_ravebridge_players_total", "Players in the Ravebridge event", value=ravebridge.get('players'), label_dict=labels)
+            m.add_def("rf_ravebridge_seconds_left", "Seconds left in the Ravebridge event (-1 when it is off)", value=ravebridge.get('secondsleft'), label_dict=labels)
+
+        if isinstance(meters, dict):
+            meters = [meters]
+        if validate_data(meters, meter_list_adapter, "Meters"):
+            m.add_def("rf_meter_info", "Textual info about a fight's meter (the dungeon run's or the tower boss fight's)")
+            m.add_def("rf_meter_running", "The fight's meter is running")
+            m.add_def("rf_meter_duration_seconds", "How long the fight has run")
+            m.add_def("rf_meter_damage_total", "Damage the player dealt in the fight")
+            m.add_def("rf_meter_healing_total", "Healing the player did in the fight")
+            m.add_def("rf_meter_taken_total", "Damage the player took in the fight")
+            m.add_def("rf_meter_damage_per_second", "The player's damage per second over the fight")
+            m.add_def("rf_meter_healing_per_second", "The player's healing per second over the fight")
+            m.add_def("rf_meter_damage_share_percent", "The player's share of the fight's damage")
+            for row in meters:
+                fight = {"fight": row.get('fight', '')}
+                m.add_value("rf_meter_info", 1, title=row.get('title', ''), label_dict=labels, **fight)
+                m.add_value("rf_meter_running", row.get('running'), label_dict=labels, **fight)
+                m.add_value("rf_meter_duration_seconds", row.get('seconds'), label_dict=labels, **fight)
+                row_labels = {**fight, "player_name": row.get('player', ''), "player_id": row.get('playerid', ''), "style": row.get('style', '')}
+                m.add_value("rf_meter_damage_total", row.get('damage'), label_dict=labels, **row_labels)
+                m.add_value("rf_meter_healing_total", row.get('healing'), label_dict=labels, **row_labels)
+                m.add_value("rf_meter_taken_total", row.get('taken'), label_dict=labels, **row_labels)
+                m.add_value("rf_meter_damage_per_second", row.get('dps'), label_dict=labels, **row_labels)
+                m.add_value("rf_meter_healing_per_second", row.get('hps'), label_dict=labels, **row_labels)
+                m.add_value("rf_meter_damage_share_percent", row.get('damageshare'), label_dict=labels, **row_labels)
+
         m.add_def("rf_player_info", "Info about players in the session")
         m.add_def("rf_player_stat_base_level", "Current base level of stat", MetricType.COUNTER)
         m.add_def("rf_player_stat_max_level", "Current level with enchantments of stat")
@@ -540,6 +793,15 @@ async def metrics():
         m.add_def("rf_player_command_last_execution_time_seconds", "Time since the player last executed a command")
         m.add_def("rf_player_coins_total", "Number of coins the player has")
         m.add_def("rf_player_combat_level", "Combat level of the player", MetricType.COUNTER)
+        m.add_def("rf_player_damage_per_second", "Damage the player deals per second now (0 after 10 s without a hit)")
+        m.add_def("rf_player_healing_per_second", "Healing the player does per second now (0 after 10 s without a heal)")
+        m.add_def("rf_player_damage_total", "Damage the player has dealt this session", MetricType.COUNTER)
+        m.add_def("rf_player_healing_total", "Healing the player has done this session", MetricType.COUNTER)
+        m.add_def("rf_player_biggest_hit", "The player's biggest hit this session")
+        m.add_def("rf_player_biggest_heal", "The player's biggest heal this session")
+        m.add_def("rf_player_kills_total", "Enemies the player has killed this session", MetricType.COUNTER)
+        m.add_def("rf_player_pets_total", "Battle pets in the player's stable")
+        m.add_def("rf_player_pet_level", "Level of the player's active battle pet (0 for none)")
 
         resting_count = 0
         total_experience_by_skill: dict[str, float] = {}
@@ -563,6 +825,15 @@ async def metrics():
                     in_dungeon=player.get('indungeon'),
                     in_raid=player.get('inraid'),
                     coins=player.get('coins'),
+                    # since 0.9.8.3a; empty on older games
+                    away=player.get('away', ''),
+                    in_tower=player.get('intower', ''),
+                    in_tower_town=player.get('intowertown', ''),
+                    tower_floor=player.get('towerfloor', ''),
+                    in_ravebridge=player.get('inravebridge', ''),
+                    title=player.get('title', ''),
+                    clan=player.get('clan', ''),
+                    pet=(player.get('pet') or {}).get('species', ''),
                     label_dict=labels
                 )
                 
@@ -578,6 +849,12 @@ async def metrics():
                 m.add_value("rf_player_command_last_execution_time_seconds", player.get('commandidletime'), **player_labels, label_dict=labels)
                 m.add_value("rf_player_coins_total", player.get('coins'), **player_labels, label_dict=labels)
                 m.add_value("rf_player_combat_level", player.get('stats', {}).get('combatlevel'), **player_labels, label_dict=labels)
+                if combat := player.get('combat'):
+                    for metric, key in PLAYER_COMBAT_METRICS:
+                        m.add_value(metric, combat.get(key), **player_labels, label_dict=labels)
+                if 'pets' in player:
+                    m.add_value("rf_player_pets_total", player['pets'], **player_labels, label_dict=labels)
+                    m.add_value("rf_player_pet_level", (player.get('pet') or {}).get('level', 0), **player_labels, label_dict=labels)
 
                 for stat_name, stat_info in cast(ItemsView[str, PlayerStat], player.get('stats', {}).items()):
                     if stat_name == "combatlevel":
